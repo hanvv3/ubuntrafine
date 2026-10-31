@@ -1,110 +1,128 @@
-#include <iostream>
-#include <cstdlib>
+#include "KeyActions.h"
+#include <cerrno>
+#include <csignal>
 #include <cstring>
-#include <fcntl.h>
 #include <dirent.h>
-#include <unistd.h>
+#include <fcntl.h>
+#include <iostream>
 #include <libevdev/libevdev.h>
+#include <memory>
+#include <poll.h>
+#include <string>
+#include <unistd.h>
 
-const char* findMagicKeyboard() {
+namespace {
+volatile std::sig_atomic_t stopping = 0;
+void stop(int) { stopping = 1; }
 
-    //const char* dev_name = "Magic Keyboard";
-    const char* dev_name = "py-evdev-uinput";
-
-    DIR* dir;
-    struct dirent* ent;
-    const char* base_path = "/dev/input/";
-    char* device_path = nullptr;
-
-    if ((dir = opendir(base_path)) != nullptr) {
-        while ((ent = readdir(dir)) != nullptr) {
-            if (strncmp(ent->d_name, "event", 5) == 0) {
-                char full_path[PATH_MAX];
-                snprintf(full_path, sizeof(full_path), "%s%s", base_path, ent->d_name);
-                // for debugging
-                //std::cerr << "looking in dir: " << full_path << std::endl;
-                int fd = open(full_path, O_RDONLY | O_NONBLOCK);
-                // for debugging
-                //std::cerr << fd << std::endl;
-                if (fd < 0) continue;
-
-                struct libevdev* dev = nullptr;
-                int result = libevdev_new_from_fd(fd, &dev);
-                if (result >= 0) {
-                    const char* name = libevdev_get_name(dev);
-                    /* for debugging
-                    if (name) {
-                        std::cerr << "dev name: " << name << std::endl;
-                    }*/
-                    if (name && strstr(name, dev_name) != nullptr) {
-                        // for debugging
-                        //std::cerr << "match found!" << std::endl;
-                        // Check if it's accessible without sudo
-                        if (libevdev_grab(dev, LIBEVDEV_GRAB) == 0) {
-                            device_path = strdup(full_path);
-                            // for debugging
-                            //std::cerr << "final dev_path: " << device_path << std::endl;
-                            libevdev_grab(dev, LIBEVDEV_UNGRAB);
-                            libevdev_free(dev);
-                            close(fd);
-                            break;
-                        }
-                    }
-                    libevdev_free(dev);
-                }
-                close(fd);
-            }
-        }
-        closedir(dir);
+struct InputDevice {
+    int fd = -1;
+    libevdev* device = nullptr;
+    ~InputDevice() {
+        if (device) libevdev_free(device);
+        if (fd >= 0) close(fd);
     }
+    InputDevice() = default;
+    InputDevice(const InputDevice&) = delete;
+    InputDevice& operator=(const InputDevice&) = delete;
+};
 
-    return device_path;
+std::unique_ptr<InputDevice> findDevice(const std::string& name) {
+    DIR* directory = opendir("/dev/input");
+    if (!directory) return nullptr;
+    std::unique_ptr<InputDevice> found;
+    while (const auto* entry = readdir(directory)) {
+        if (std::strncmp(entry->d_name, "event", 5) != 0) continue;
+        auto candidate = std::make_unique<InputDevice>();
+        const std::string path = std::string("/dev/input/") + entry->d_name;
+        candidate->fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (candidate->fd < 0) continue;
+        if (libevdev_new_from_fd(candidate->fd, &candidate->device) < 0) continue;
+        const char* actual = libevdev_get_name(candidate->device);
+        if (actual && name == actual) {
+            found = std::move(candidate);
+            break;
+        }
+    }
+    closedir(directory);
+    return found;
 }
 
-
-int main() {
-    const char *devicePath = findMagicKeyboard();
-    if (!devicePath) {
-        //std::cerr << "Magic Keyboard not found" << std::endl;
-        return 1;
-    }
-
-    int fd = open(devicePath, O_RDONLY | O_NONBLOCK);
-    if (fd < 0) {
-        //std::cerr << "Error opening device" << std::endl;
-        free((void*)devicePath);  // Clean up the allocated string
-        return 1;
-    }
-
-    struct libevdev *device = nullptr;
-    int result = libevdev_new_from_fd(fd, &device);
-    if (result < 0) {
-        //std::cerr << "Failed to initialize libevdev" << std::endl;
-        free((void*)devicePath);  // Clean up the allocated string
-        return 1;
-    }
-
-    //std::cout << "Listening for key events on " << devicePath << "..." << std::endl;
-    free((void*)devicePath);  // Clean up the allocated string
-
-    while (true) {
-        struct input_event ev;
-        int rc = libevdev_next_event(device, LIBEVDEV_READ_FLAG_NORMAL, &ev);
-        if (rc == LIBEVDEV_READ_STATUS_SUCCESS) {
-            if (ev.type == EV_KEY && (ev.value == 1 || ev.value == 2)) { // Key press or key repeat event
-                if (ev.code == KEY_BRIGHTNESSUP) {
-                    //std::cout << "Brightness Up key pressed or held down." << std::endl;
-                    system("env TERM=xterm ufctl +");  // Execute the brightness UP command
-                }
-                if (ev.code == KEY_BRIGHTNESSDOWN) {
-                    //std::cout << "Brightness Down key pressed or held down." << std::endl;
-                    system("env TERM=xterm ufctl -");  // Execute the brightness DOWN command
-                }
+void listen(InputDevice& input, const std::string& helper) {
+    while (!stopping) {
+        input_event event{};
+        const int result = libevdev_next_event(input.device, LIBEVDEV_READ_FLAG_NORMAL, &event);
+        if (result == LIBEVDEV_READ_STATUS_SYNC) {
+            // Reconcile dropped input state without replaying brightness presses.
+            int synced;
+            do {
+                synced = libevdev_next_event(input.device, LIBEVDEV_READ_FLAG_SYNC, &event);
+            } while (!stopping && synced == LIBEVDEV_READ_STATUS_SYNC);
+            if (synced < 0 && synced != -EAGAIN) return;
+        } else if (result == LIBEVDEV_READ_STATUS_SUCCESS) {
+            const char action = brightnessAction(event);
+            if (action != '\0') {
+                const int status = runBrightnessHelper(helper, action, &stopping);
+                if (status != 0)
+                    std::cerr << "ufctl failed with status " << status << '\n';
             }
+        } else if (result == -EAGAIN) {
+            pollfd descriptor{input.fd, POLLIN, 0};
+            const int ready = poll(&descriptor, 1, -1);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0 || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))) return;
+        } else {
+            if (result != -ENODEV)
+                std::cerr << "Input read failed: " << std::strerror(-result) << '\n';
+            return;
         }
     }
+}
+}
 
-    libevdev_free(device);
-    close(fd);
+int main(int argc, char** argv) {
+    std::string name = "py-evdev-uinput";
+    std::string helper;
+    for (int i = 1; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "--help" && argc == 2) {
+            std::cout << "Usage: BrightnessKeyListener --helper /absolute/path/ufctl [--device-name NAME]\n"
+                         "Optional evdev listener. Default device name: py-evdev-uinput.\n"
+                         "No exclusive grab; no automatic permissions or key mappings.\n";
+            return 0;
+        }
+        if ((argument == "--helper" || argument == "--device-name") && i + 1 < argc) {
+            (argument == "--helper" ? helper : name) = argv[++i];
+        } else {
+            std::cerr << "Invalid arguments; use --help.\n";
+            return 2;
+        }
+    }
+    if (helper.empty() || helper.front() != '/' || name.empty()) {
+        std::cerr << "An absolute --helper path and nonempty device name are required.\n";
+        return 2;
+    }
+    if (access(helper.c_str(), X_OK) != 0) {
+        std::cerr << "Helper is not executable: " << helper << '\n';
+        return 2;
+    }
+    struct sigaction handler{};
+    handler.sa_handler = stop;
+    sigemptyset(&handler.sa_mask);
+    sigaction(SIGINT, &handler, nullptr);
+    sigaction(SIGTERM, &handler, nullptr);
+    bool reportedMissing = false;
+    while (!stopping) {
+        auto device = findDevice(name);
+        if (device) {
+            reportedMissing = false;
+            listen(*device, helper);
+        } else if (!reportedMissing) {
+            std::cerr << "Waiting for readable input device: " << name << '\n';
+            reportedMissing = true;
+        }
+        // Hotplug discovery is optional and bounded, never an EAGAIN busy loop.
+        if (!stopping) poll(nullptr, 0, 1000);
+    }
     return 0;
 }

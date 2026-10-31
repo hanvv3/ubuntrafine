@@ -1,212 +1,159 @@
-//
-// Created by nagato on 9/9/20.
-//
-
-#include <cstring>
-#include <stdlib.h>
-#include <curses.h>
-#include <unistd.h>
-
 #include "UltrafineDisplay.h"
 #include "Globals.h"
+#include <libudev.h>
+#include <charconv>
+#include <memory>
+#include <utility>
 
-UltrafineDisplay::UltrafineDisplay(libusb_device *lg_usb) {
-  lg_dev = lg_usb;
-  int open_result = libusb_open(lg_dev, &lg_handle);
-  // handle error, for instance:
-  if (open_result != LIBUSB_SUCCESS) {
-    throw std::runtime_error("Failed to open USB device.");
-  }
-
-  struct libusb_device_descriptor desc;
-  int r = libusb_get_device_descriptor(lg_dev, &desc);
-  if (r != LIBUSB_SUCCESS) {
-    throw std::runtime_error("Failed to get device descriptor.");
-  }
-
-  product_id = desc.idProduct;
-  vendor_id = desc.idVendor;
-  // libusb_get_string_descriptor_ascii(lg_handle, desc.iProduct, DisplayType, 127);
-  strcpy(DisplayType, support_device[product_id]);
-  int detach_result = libusb_set_auto_detach_kernel_driver(lg_handle, 1);
-  if (detach_result != LIBUSB_SUCCESS) {
-      throw std::runtime_error("Failed to set auto-detach kernel driver.");
-  }
-  
-  libusb_success = libusb_claim_interface(lg_handle, lg_iface);
-  if (libusb_success != LIBUSB_SUCCESS) {
-	  printw("failed to claim interface %d. Error: %d\n", lg_iface, libusb_success);
-	  printw("Error: %s\n", libusb_error_name(libusb_success));
-    throw std::runtime_error("Failed to claim interface.");
-  }
+namespace ufctl {
+void check_usb(int result, const char* operation) {
+    if (result >= 0) return;
+    int status = 6;
+    if (result == LIBUSB_ERROR_NO_DEVICE) status = 3;
+    else if (result == LIBUSB_ERROR_ACCESS) status = 4;
+    else if (result == LIBUSB_ERROR_BUSY) status = 5;
+    throw Error(status, std::string(operation) + ": " + libusb_error_name(result));
+}
 }
 
-UltrafineDisplay::UltrafineDisplay(const UltrafineDisplay &a) {
-  strcpy(DisplayType, a.DisplayType);
-  product_id = a.product_id;
-  vendor_id = a.vendor_id;
-  lg_dev = a.lg_dev;
-  lg_handle = a.lg_handle;
-  lg_iface = 1;
-  libusb_success = 0;
-  brightness_step = 5;
-}
-
-UltrafineDisplay::~UltrafineDisplay(){
-}
-
-
-int UltrafineDisplay::get_lg_ultrafine_usb_devices(libusb_device **devs, int usb_cnt, libusb_device ***lg_devs) {
-  // check the input
-  if (!devs || usb_cnt <= 0) {
-    std::cerr << "Invalid USB device list or count." << std::endl;
-    return 0;  // Return 0 indicating no LG Ultrafine devices found
-  }
-  
-  int lg_cnt = 0;
-  struct libusb_device_descriptor desc;
-
-  for (int i = 0; i < usb_cnt; i++) {
-    int r = libusb_get_device_descriptor(devs[i], &desc);
-	if(desc.idVendor != LG_ID_Vendor) continue;
-	auto lg_search = support_device.find(desc.idProduct);
-	if (lg_search != support_device.end()) {
-	  lg_cnt++;
+UsbSession::UsbSession() {
+    ufctl::check_cancelled();
+    ufctl::check_usb(libusb_init(&context_), "USB initialization failed");
+    try {
+        count_ = libusb_get_device_list(context_, &devices_);
+        ufctl::check_usb(static_cast<int>(count_), "USB enumeration failed");
+        ufctl::check_cancelled();
+    } catch (...) {
+        if (devices_) libusb_free_device_list(devices_, 1);
+        libusb_exit(context_);
+        throw;
     }
-  }
-  if (lg_cnt == 0) return 0;
-  *lg_devs = (libusb_device **)malloc(sizeof(libusb_device *) * lg_cnt);
-
-  int k = 0;
-  for (int i = 0; i < usb_cnt; i++) {
-	  int r = libusb_get_device_descriptor(devs[i], &desc);
-	  auto lg_search = support_device.find(desc.idProduct);
-	  if (lg_search != support_device.end()) {
-	    (*lg_devs)[k++] = devs[i];
-	  }
-  }
-
-  return lg_cnt;
+}
+UsbSession::~UsbSession() {
+    if (devices_) libusb_free_device_list(devices_, 1);
+    if (context_) libusb_exit(context_);
+}
+std::vector<libusb_device*> UsbSession::supported_devices() const {
+    std::vector<libusb_device*> supported;
+    for (ssize_t i = 0; i < count_; ++i) {
+        ufctl::check_cancelled();
+        libusb_device_descriptor descriptor{};
+        ufctl::check_usb(libusb_get_device_descriptor(devices_[i], &descriptor), "USB descriptor failed");
+        if (descriptor.idVendor == ufctl::vendor && ufctl::model(descriptor.idProduct))
+            supported.push_back(devices_[i]);
+    }
+    return supported;
 }
 
-void UltrafineDisplay::LG_Close(){
-  if (libusb_success == LIBUSB_SUCCESS){
-	libusb_release_interface(lg_handle, lg_iface);
-	libusb_attach_kernel_driver(lg_handle, lg_iface);
-  }
-  libusb_close(lg_handle);
+namespace {
+unsigned attribute_number(udev_device* device, const char* key, int base = 10) {
+    const char* text = udev_device_get_sysattr_value(device, key);
+    unsigned result = 0;
+    if (!text) throw ufctl::Error(8, "Missing USB connection identity");
+    std::string value(text);
+    auto parsed = std::from_chars(value.data(), value.data() + value.size(), result, base);
+    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+        throw ufctl::Error(8, "Invalid USB connection identity");
+    return result;
+}
+}
+std::string connection_token(libusb_device* device) {
+    ufctl::check_cancelled();
+    libusb_device_descriptor descriptor{};
+    ufctl::check_usb(libusb_get_device_descriptor(device, &descriptor), "USB descriptor failed");
+    const auto bus = libusb_get_bus_number(device);
+    const auto address = libusb_get_device_address(device);
+    uint8_t ports[8]{};
+    int count = libusb_get_port_numbers(device, ports, 8);
+    if (count <= 0 || count > 8) throw ufctl::Error(8, "USB physical path is unavailable");
+    std::string path = std::to_string(bus) + "-";
+    for (int i = 0; i < count; ++i) {
+        if (i) path += ".";
+        path += std::to_string(ports[i]);
+    }
+    std::unique_ptr<udev, decltype(&udev_unref)> context(udev_new(), &udev_unref);
+    if (!context) throw ufctl::Error(8, "udev connection identity unavailable");
+    std::unique_ptr<udev_device, decltype(&udev_device_unref)> current(
+        udev_device_new_from_subsystem_sysname(context.get(), "usb", path.c_str()), &udev_device_unref);
+    if (!current) throw ufctl::Error(8, "USB connection is no longer present");
+    auto* d = current.get();
+    if (attribute_number(d, "busnum") != bus || attribute_number(d, "devnum") != address ||
+        attribute_number(d, "idVendor", 16) != descriptor.idVendor ||
+        attribute_number(d, "idProduct", 16) != descriptor.idProduct)
+        throw ufctl::Error(8, "USB connection changed");
+    const char* generation = udev_device_get_property_value(d, "USEC_INITIALIZED");
+    const char* syspath = udev_device_get_syspath(d);
+    const char* serial = udev_device_get_sysattr_value(d, "serial");
+    if (!generation || !*generation || !syspath || !*syspath)
+        throw ufctl::Error(8, "Trusted USB connection generation unavailable");
+    uint64_t timestamp = 0;
+    std::string epoch(generation);
+    auto parsed = std::from_chars(epoch.data(), epoch.data()+epoch.size(), timestamp);
+    if (parsed.ec != std::errc{} || parsed.ptr != epoch.data()+epoch.size() || timestamp == 0)
+        throw ufctl::Error(8, "Invalid USB connection generation");
+    std::string identity;
+    for (const auto& field : {std::to_string(descriptor.idVendor), std::to_string(descriptor.idProduct),
+                             std::string(syspath), path, serial ? std::string(serial) : std::string(),
+                             std::to_string(bus), std::to_string(address), epoch}) {
+        identity += std::to_string(field.size()) + ":" + field;
+    }
+    std::string token = "uf1-";
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned char byte : identity) {
+        token += hex[byte >> 4]; token += hex[byte & 15];
+    }
+    if (token.size() > 1024) throw ufctl::Error(8, "USB connection identity is too long");
+    return token;
 }
 
-uint16_t UltrafineDisplay::get_brightness() {
-  u_char data[8] = {0x00};
-  int res= libusb_control_transfer(lg_handle, LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE,
-								   HID_GET_REPORT, (HID_REPORT_TYPE_FEATURE << 8) | 0, 1, data, sizeof(data), 0);
-  if (res < 0){
-  }
-  uint16_t val = data[0] + (data[1] << 8);
-  return val;
+UltrafineDisplay::UltrafineDisplay(libusb_device* device) : device_(libusb_ref_device(device)) {
+    try {
+        ufctl::check_cancelled();
+        libusb_device_descriptor descriptor{};
+        ufctl::check_usb(libusb_get_device_descriptor(device_, &descriptor), "USB descriptor failed");
+        if (descriptor.idVendor != ufctl::vendor || !ufctl::model(descriptor.idProduct))
+            throw ufctl::Error(3, "Unsupported USB device");
+        product_ = descriptor.idProduct;
+        ufctl::check_usb(libusb_open(device_, &handle_), "USB open failed");
+        ufctl::check_usb(libusb_set_auto_detach_kernel_driver(handle_, 1), "USB auto-detach failed");
+        ufctl::check_cancelled();
+        ufctl::check_usb(libusb_claim_interface(handle_, 1), "USB interface claim failed");
+        claimed_ = true;
+    } catch (...) { close(); throw; }
 }
-
-void UltrafineDisplay::set_brightness(uint16_t val) {
-  uint8_t data[6] = {
-  	uint8_t(val & 0x00ff),
-  	uint8_t((val >> 8) & 0x00ff),
-  	0x00,
-  	0x00,
-  	0x00,
-  	0x00
-  };
-  int res = libusb_control_transfer(lg_handle, LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_CLASS | LIBUSB_RECIPIENT_INTERFACE,
-									HID_SET_REPORT, (HID_REPORT_TYPE_FEATURE << 8) | 0, 1, data, sizeof(data), 0);
+UltrafineDisplay::UltrafineDisplay(UltrafineDisplay&& other) noexcept
+    : device_(std::exchange(other.device_, nullptr)), handle_(std::exchange(other.handle_, nullptr)),
+      product_(other.product_), claimed_(std::exchange(other.claimed_, false)) {}
+UltrafineDisplay::~UltrafineDisplay() { close(); }
+void UltrafineDisplay::close() noexcept {
+    if (claimed_) libusb_release_interface(handle_, 1);
+    if (handle_) libusb_close(handle_);
+    if (device_) libusb_unref_device(device_);
+    claimed_ = false; handle_ = nullptr; device_ = nullptr;
 }
-
-uint8_t UltrafineDisplay::get_brightness_level() {
-  uint16_t brightness = get_brightness();
-  uint8_t brightness_percentage = static_cast<uint8_t>((float(brightness) * 100.0 / 54000));
-  return std::min(std::max(brightness_percentage, uint8_t(0)), uint8_t(255));
+void UltrafineDisplay::verify_connection(const std::string& token) const {
+    if (connection_token(device_) != token) throw ufctl::Error(8, "USB connection token does not match");
 }
-
-void UltrafineDisplay::set_brightness_level(uint8_t val) {
-  uint16_t brightess = val * 54000 / 100;
-  set_brightness(brightess);
+unsigned UltrafineDisplay::get_brightness() {
+    ufctl::check_cancelled();
+    unsigned char data[8]{};
+    int result = libusb_control_transfer(handle_, 0xa1, 1, 0x300, 1, data, sizeof(data), 1000);
+    ufctl::check_usb(result, "Brightness read failed");
+    ufctl::check_cancelled();
+    if (result < 2 || result > 8) throw ufctl::Error(6, "Incomplete brightness report");
+    unsigned value = data[0] | (unsigned(data[1]) << 8);
+    if (value > 54000) throw ufctl::Error(6, "Brightness report exceeds supported scale");
+    return value;
 }
-
-void UltrafineDisplay::dim_step() {
-  int8_t brightnessVolume = get_brightness_level();
-  brightnessVolume -= brightness_step;
-  brightnessVolume = 0 > brightnessVolume ? 0 : brightnessVolume;
-  set_brightness_level(brightnessVolume);
+int UltrafineDisplay::get_brightness_level() { return static_cast<int>(get_brightness() * 100 / 54000); }
+void UltrafineDisplay::set_brightness_level(int percent) {
+    if (percent < 0 || percent > 100) throw ufctl::Error(2, "Brightness must be 0..100");
+    ufctl::check_cancelled();
+    unsigned value = static_cast<unsigned>(percent) * 54000 / 100;
+    unsigned char data[6] = {static_cast<unsigned char>(value & 255), static_cast<unsigned char>(value >> 8), 0, 0, 0, 0};
+    int result = libusb_control_transfer(handle_, 0x21, 9, 0x300, 1, data, sizeof(data), 1000);
+    ufctl::check_usb(result, "Brightness write failed");
+    ufctl::check_cancelled();
+    if (result != 6) throw ufctl::Error(6, "Incomplete brightness write");
 }
-
-void UltrafineDisplay::brighten_step() {
-  uint8_t brightnessVolume = get_brightness_level();
-  brightnessVolume += brightness_step;
-  brightnessVolume = 100 < brightnessVolume ? 100 : brightnessVolume;
-  set_brightness_level(brightnessVolume);
-}
-
-char * UltrafineDisplay::getDisplayName() {
-  return DisplayType;
-}
-
-void UltrafineDisplay::interactive() {
-  int8_t brightnessVolume;
-  brightnessVolume = get_brightness_level();
-
-  printw("Press '-' or '=' to adjust brightnes.\n");
-  printw("press 'i' to set brightness from 0 to 100.\n");
-  printw("press 'm' to set max brightness.\n");
-  printw("press 'q' to quit.\n");
-  printw("Current brghitness volume : %d\r", get_brightness_level());
-  int stop = false;
-  while(!stop){
-	clrtoeol();
-	usleep(70 * 1000);
-	printw("Current brghitness volume : %d\r", get_brightness_level());
-	int c = getch();
-	char buffer[128];
-	int input_volume;
-
-	switch(c){
-	  case '+':
-	  case '=':
-		brightnessVolume += brightness_step;
-		brightnessVolume = brightnessVolume >= 100 ? 100 : brightnessVolume;
-	    set_brightness_level(brightnessVolume);
-	    break;
-	  case '-':
-	  case '_':
-	    brightnessVolume -= brightness_step;
-	    brightnessVolume = brightnessVolume <= 0 ? 0 : brightnessVolume;
-	    set_brightness_level(brightnessVolume);
-	    break;
-	  case 'i':
-	  case 'I':
-	    clear();
-	    printw("Input brightness from 0 to 100\n");
-	    printw("current brightness : %d\n", get_brightness_level());
-	    printw("Input your brightness : ");
-		echo();
-	    getstr(buffer);
-	    noecho();
-	    input_volume = atoi(buffer);
-	    brightnessVolume = input_volume > 100 ? 100 : input_volume;
-		set_brightness_level(input_volume);
-		clear();
-		printw("Press '-' or '=' to adjust brightnes.\n");
-		printw("press 'i' to set brightness from 0 to 100.\n");
-		printw("press 'm' to set max brightness.\n");
-		printw("press 'q' to quit.\n");
-		break;
-	  case 'm':
-	    set_brightness_level(100);
-	    break;
-	  case 'q':
-	  case '\n':
-		stop = true;
-		endwin();
-		break;
-	  default: break;
-	}
-  }
-}
+const char* UltrafineDisplay::getDisplayName() const noexcept { return ufctl::model(product_); }

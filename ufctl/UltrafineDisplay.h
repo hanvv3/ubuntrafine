@@ -1,51 +1,41 @@
-//
-// Created by nagato on 9/9/20.
-//
-
-#ifndef LG_ULTRAFINE_BRIGHTNESS__ULTRAFINEDISPLAY_H_
-#define LG_ULTRAFINE_BRIGHTNESS__ULTRAFINEDISPLAY_H_
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <iostream>
+#pragma once
 #include <libusb.h>
-#include <unordered_map>
-using std::unordered_map;
+#include <string>
+#include <vector>
 
-// From the HID spec:
-
-static const int HID_GET_REPORT = 0x01;
-static const int HID_SET_REPORT = 0x09;
-static const int HID_REPORT_TYPE_INPUT = 0x01;
-static const int HID_REPORT_TYPE_OUTPUT = 0x02;
-static const int HID_REPORT_TYPE_FEATURE = 0x03;
-
-extern unordered_map<uint16_t, const char *> support_device;
-
-class UltrafineDisplay {
- public:
-  UltrafineDisplay(libusb_device * lg_usb);
-  UltrafineDisplay(const UltrafineDisplay &a);
-  ~UltrafineDisplay();
-  uint16_t get_brightness();
-  void set_brightness(uint16_t val);
-  uint8_t get_brightness_level();
-  void set_brightness_level(uint8_t);
-  void dim_step();
-  void brighten_step();
-  char * getDisplayName();
-  void interactive();
-  void LG_Close();
-  static int get_lg_ultrafine_usb_devices(libusb_device **devs, int usb_cnt, libusb_device ***lg_devs);
- private:
-  char DisplayType[128];
-  uint16_t product_id;
-  uint16_t vendor_id;
-  libusb_device * lg_dev;
-  libusb_device_handle * lg_handle;
-  int lg_iface = 1;
-  int libusb_success;
-  uint8_t brightness_step = 5;
+// Session owns the list (and its device references) and must outlive displays.
+class UsbSession {
+public:
+    UsbSession();
+    ~UsbSession();
+    UsbSession(const UsbSession&) = delete;
+    UsbSession& operator=(const UsbSession&) = delete;
+    std::vector<libusb_device*> supported_devices() const;
+private:
+    libusb_context* context_ = nullptr;
+    libusb_device** devices_ = nullptr;
+    ssize_t count_ = 0;
 };
 
-#endif //LG_ULTRAFINE_BRIGHTNESS__ULTRAFINEDISPLAY_H_
+std::string connection_token(libusb_device* device);
+
+class UltrafineDisplay {
+public:
+    explicit UltrafineDisplay(libusb_device* device);
+    ~UltrafineDisplay();
+    UltrafineDisplay(const UltrafineDisplay&) = delete;
+    UltrafineDisplay& operator=(const UltrafineDisplay&) = delete;
+    UltrafineDisplay(UltrafineDisplay&& other) noexcept;
+    UltrafineDisplay& operator=(UltrafineDisplay&&) = delete;
+    unsigned get_brightness();
+    int get_brightness_level();
+    void set_brightness_level(int percent);
+    const char* getDisplayName() const noexcept;
+    void verify_connection(const std::string& token) const;
+private:
+    void close() noexcept;
+    libusb_device* device_ = nullptr;
+    libusb_device_handle* handle_ = nullptr;
+    uint16_t product_ = 0;
+    bool claimed_ = false;
+};

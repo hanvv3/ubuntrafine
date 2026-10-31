@@ -1,10 +1,8 @@
 {
-	"description" : "Brightness Controller for Ultrafine Displays",
-	"name": "Ubuntrafine",
-	"shell-version": [
-		"42.9"
-	],
-	"url" : "",
-	"uuid": "ubuntrafine@hanvv3.github.com",
-	"version" : 1
+    "description": "Native Quick Settings brightness control for LG UltraFine displays",
+    "name": "Ubuntrafine",
+    "shell-version": ["46"],
+    "url": "",
+    "uuid": "ubuntrafine@hanvv3.github.com",
+    "version": 2
 }
