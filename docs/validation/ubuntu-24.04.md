@@ -26,6 +26,8 @@ The original C++ helper and optional listener both compiled before changes. Ther
 
 ## Implementation and automated verification
 
+Implementation commit: `78f35a2` on `codex/ubuntu24-quick-settings` (followed by this installation-evidence update).
+
 A standalone noninteractive helper replaces the unsafe curses TUI. No-argument invocation displays help. USB-backed commands preserve the specified canonical commands and aliases. Historical `ufctl/ListenKeys.cpp` and tray template are not built or installed.
 
 The extension uses GNOME 46 native Quick Settings widgets, an asynchronous helper client, a serialized request controller, and a guarded connection token. Constants 75 ms / 1000 ms / 3000 ms / 1500 ms are initial choices, not measured hardware performance guarantees.
@@ -61,7 +63,9 @@ This establishes native actor construction, order and cleanup in installed GNOME
 
 Independent review found and then verified fixes for indefinite listener child waits and false-success installation from an incomplete source bundle. No blocking implementation findings remain. Tracked `KeyListener/build` generated files were removed from Git's index; original local files are preserved, and new builds use `build/keylistener`.
 
-Actual user/system installation has not been applied; dry-run output was checked and staging install/uninstall was exercised. Existing `/usr/bin/ufctl`, extension files, udev rules, key mappings and current desktop settings are unchanged. The user confirmed the display is connected through a Thunderbolt KVM/dock. To continue the hardware checks, that path must expose the monitor's supported USB controller to this PC (or a separately verified alternate backend is needed). No firmware, Thunderbolt authorization, driver or display-layout changes were attempted.
+Per-user installation was applied twice successfully after review and final tests. Eight installed files match the manifest at `~/.local/state/ubuntrafine/install-manifest.json`; the three preexisting extension files were backed up once and reinstall retained their backups. The installed helper is `~/.local/bin/ufctl`, and generated install.json points to that exact path. Installed help succeeds; uninstall dry-run lists the intended removals/restorations. Existing `/usr/bin/ufctl`, key mappings and the running desktop are unchanged; new extension modules need a fresh login.
+
+The narrow udev rule passes `udevadm verify` (1/1). Its system installation/reload was rejected by automatic approval review because persistent privileged USB permission changes lacked explicit user approval. The user subsequently explicitly approved those three IDs and uaccess scope. A retry passed approval but sudo required a password, so no rule was installed by sudo. GNOME polkit authentication then succeeded: the scoped rule was installed at `/etc/udev/rules.d/70-ubuntrafine.rules` with manifest `/var/lib/ubuntrafine/udev-manifest.json`, and `udevadm control --reload-rules` exited 0. The installed rule matches the reviewed source byte-for-byte and passes `udevadm verify` (1/1). No broad device trigger, reauthorization or device reset was performed. Device ACL/readback still requires the USB controller to enumerate. The user confirmed the display is connected through a Thunderbolt KVM/dock. To continue the hardware checks, that path must expose the monitor's supported USB controller to this PC (or a separately verified alternate backend is needed). No firmware, Thunderbolt authorization, driver or display-layout changes were attempted.
 
 ## Hardware and live desktop validation still required
 
