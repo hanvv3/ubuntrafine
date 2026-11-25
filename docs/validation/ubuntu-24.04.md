@@ -1,4 +1,53 @@
-# Ubuntu 24.04 validation — 2026-10-31
+# Ubuntu 24.04 validation
+
+## 2026-11-25: missing Quick Settings control recovered on the real desktop
+
+The installed extension was version 2 on GNOME 46.0, but `gnome-extensions info`
+reported `Enabled: No`, `State: INITIALIZED`. The installed JavaScript matched
+this repository. The current desktop is Wayland. Unlike the October check,
+USB `043e:9a70` (LG UltraFine Display Controls) is now present, and its device
+ACL grants the normal login user read/write access. A protected probe succeeded.
+
+Ran `gnome-extensions enable ubuntrafine@hanvv3.github.com`. The final state is
+`Enabled: Yes`, `State: ACTIVE`; Ubuntu's `/usr/bin/gsettings` confirms the UUID
+is persisted alongside the other enabled extensions. The Conda `gsettings`
+earlier in PATH returned an unrelated empty list and was not used as authority
+for the saved desktop settings. The record does not establish who or what
+previously disabled the extension.
+
+Verified on the actual running desktop through AT-SPI:
+
+| Control | Value | Visible / enabled | Screen bounds (x, y, width, height) |
+|---|---|---|---|
+| UltraFine Brightness | 24% | true / true | 4422, 226, 636, 40 |
+| Volume | 28% | true / true | 4422, 314, 568, 40 |
+
+The brightness control is therefore present above volume. No standalone panel
+icon is expected from the existing iconless Quick Settings design. No Shell
+restart, reinstallation, source-code patch, or new permission rule was required.
+
+Used the **installed GJS UfctlClient and installed helper**, under the ordinary
+login user, to write 24% → 25%, read back 25%, then restore and read back 24%.
+All operations used the same connection token. This validates real hardware
+control in the current connection, beyond October's fake USB tests.
+
+An initial test incorrectly assumed that a successful SET would be immediately
+visible to the next GET. Raw USB measurements showed the prior value briefly,
+then exactly 3240 for a 6% request. With a 250 ms settling interval in the
+verification harness, write/readback/restoration passed. That interval is test
+accommodation, not a new production delay or a universal hardware timing claim.
+An AT-SPI synthetic value-set test also did not exercise the normal input path:
+the installed GNOME 46 BarLevel `_setCurrentValue` assigns `_value` without
+emitting `notify::value`. It was restored and not used as evidence of a product
+write failure. Real control was verified via the installed asynchronous client;
+actual UI presence, value, enabled state and position were verified separately.
+
+Physical unplug/replug, suspend/resume, extreme brightness levels, and all
+keyboard/visual-theme combinations remain outside this focused recovery check.
+
+---
+
+# Initial validation — 2026-10-31
 
 ## Machine and baseline
 
