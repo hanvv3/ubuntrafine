@@ -5,13 +5,120 @@ A full-width native slider sits directly above output volume in Quick Settings.
 The extension invokes an ordinary-user `ufctl` helper asynchronously, without a
 separate brightness tray application or resident USB service.
 
-GNOME 46 actor placement, two-column width, and cleanup over ten enable/disable
-cycles passed in an isolated headless Shell with a fake helper. The connected LG
-UltraFine's 5K video/EDID is present through a Thunderbolt KVM/dock, but its USB
-brightness controller is not enumerated on this PC. Physical brightness,
-USB report behavior, reconnect/sleep recovery, device ACLs, and visual checks on
-the user's desktop remain unverified. See [validation evidence](docs/validation/ubuntu-24.04.md).
-The old GNOME 42.9 extension is not the new implementation.
+GNOME 46 actor placement and cleanup passed isolated Shell tests. On 2026-11-25,
+the installed extension was also verified on the user's Wayland desktop, above
+volume, with real USB brightness write/readback/restoration (24% → 25% → 24%).
+Unplug/replug, suspend/resume and all theme/keyboard combinations remain separate
+validation tasks. See [validation evidence](docs/validation/ubuntu-24.04.md).
+
+## 켜기·끄기와 로그인 시 자동 실행
+
+**매번 부팅할 때 수동으로 켤 필요는 없습니다.** 설치 후 한 번 활성화하면
+GNOME이 사용자 설정에 기억하고 다음 로그인에도 자동으로 불러옵니다.
+로그인 전 부팅 화면에서 실행되는 서비스는 아닙니다. 별도 autostart 파일이나
+systemd 사용자 서비스를 추가할 필요가 없습니다.
+
+표시 위치는 **오른쪽 위 빠른 설정 메뉴 안, 출력 볼륨 슬라이더 바로 위**입니다.
+별도 상단바 밝기 아이콘은 만들지 않습니다. USB 제어 장치가 인식되지 않으면
+확장이 켜져 있어도 밝기 행은 숨겨집니다.
+
+아래 명령은 설치 후 **현재 데스크톱에 로그인한 일반 사용자**의 터미널에서
+실행합니다. `sudo`를 붙이지 않습니다.
+
+### 켜기 / 자동 활성화 설정
+
+```sh
+/usr/bin/gnome-extensions enable ubuntrafine@hanvv3.github.com
+/usr/bin/gnome-extensions info ubuntrafine@hanvv3.github.com
+```
+
+`Enabled: Yes`, `State: ACTIVE`인지 확인합니다. 명령을 다시 실행해도 중복
+설치되지 않습니다. 정상 로딩된 확장을 켜는 데 재로그인은 필요 없습니다.
+최초 설치 직후 확장을 찾지 못하거나 확장 소스를 업데이트한 경우에는
+로그아웃 후 다시 로그인해 새 코드를 로드합니다. Wayland에서는 Alt+F2의 `r`로
+Shell을 재시작할 수 없습니다.
+
+### 끄기
+
+```sh
+/usr/bin/gnome-extensions disable ubuntrafine@hanvv3.github.com
+```
+
+빠른 설정의 밝기 행이 제거되고 비활성화 상태도 저장됩니다. 다음 로그인에도
+꺼진 상태를 유지하므로, 다시 사용하려면 위 `enable` 명령을 실행합니다.
+이 동작은 모니터 전원을 끄거나 현재 하드웨어 밝기를 초기화하지 않습니다.
+확장을 켰을 때도 현재 모니터 밝기를 읽으며, 이전 세션의 밝기를 자동 복원하는
+기능은 아닙니다.
+
+### 껐다 켜기 / GUI에서 조작하기
+
+```sh
+/usr/bin/gnome-extensions disable ubuntrafine@hanvv3.github.com
+/usr/bin/gnome-extensions enable ubuntrafine@hanvv3.github.com
+```
+
+이 명령은 현재 로드된 확장의 동작을 다시 시작합니다. **업데이트된 JavaScript를
+새로 로드하는 방법은 로그아웃·로그인**입니다.
+
+GNOME **확장(Extensions)** 앱이 설치돼 있다면 앱 목록에서 열고 `Ubuntrafine`
+스위치로 켜거나 끌 수도 있습니다. 앱 상단의 전체 확장 스위치가 꺼져 있으면
+개별 확장도 실행되지 않습니다.
+
+### 재로그인 후 안 보일 때 확인 순서
+
+1. 확장 상태와 GNOME 버전을 확인합니다. 이 버전은 GNOME Shell 46 대상입니다.
+
+   ```sh
+   /usr/bin/gnome-shell --version
+   /usr/bin/gnome-extensions info ubuntrafine@hanvv3.github.com
+   /usr/bin/gsettings get org.gnome.shell enabled-extensions
+   /usr/bin/gsettings get org.gnome.shell disabled-extensions
+   /usr/bin/gsettings get org.gnome.shell disable-user-extensions
+   ```
+
+   자동 활성화 조건은 `enabled-extensions`에 UUID가 있고,
+   `disabled-extensions`에는 없으며, `disable-user-extensions`가 `false`인
+   것입니다. 개별 확장이 꺼져 있으면 `gnome-extensions enable`을 실행합니다.
+   `enabled-extensions` 배열 전체를 덮어쓰면 다른 확장 설정을 잃을 수 있으므로
+   목록을 직접 교체하지 않습니다. 이 PC에서는 Conda의 `gsettings`가 PATH 앞에
+   있어 잘못된 빈 목록을 보인 적이 있으므로 `/usr/bin/gsettings`를 사용합니다.
+
+   전체 사용자 확장이 꺼져 있고 다시 사용하려는 경우에만 다음을 실행합니다.
+   이 설정은 Ubuntrafine뿐 아니라 다른 활성 사용자 확장에도 적용됩니다.
+
+   ```sh
+   /usr/bin/gsettings set org.gnome.shell disable-user-extensions false
+   /usr/bin/gnome-extensions enable ubuntrafine@hanvv3.github.com
+   ```
+
+2. 확장이 `ACTIVE`인데 행이 없으면 USB 제어 경로를 확인합니다.
+
+   ```sh
+   lsusb -d 043e:
+   "$HOME/.local/bin/ufctl" get --raw
+   ```
+
+   5K 영상이 출력돼도 KVM/독을 통한 USB 밝기 제어 경로가 없을 수 있습니다.
+   지원하는 제어 장치 ID는 `043e:9a40`, `043e:9a63`, `043e:9a70`입니다.
+   `get --raw`가 종료 코드 3이면 장치 미인식, 4이면 접근 권한 문제입니다.
+   권한 문제는 아래 장치별 udev 설치 절차를 확인합니다. USB 연결 복구 후
+   빠른 설정 메뉴를 닫았다 다시 열어 갱신합니다. 이전 연결 토큰이 만료된
+   경우 한 번 더 열어야 재탐색될 수 있습니다. 메뉴를 열어 둔 동안 상시 USB
+   연결을 감시하지는 않습니다.
+
+3. `ERROR` / `OUT OF DATE`이거나 다시 꺼지면 상태와 로그를 확인합니다.
+
+   ```sh
+   journalctl --user -b --no-pager -o cat | rg -i 'ubuntrafine|ufctl'
+   ```
+
+   `rg`가 없다면 `grep -Ei`로 대체합니다. 버전 불일치나 로딩 오류는 원인을
+   해결해야 하며, 부팅마다 강제로 켜는 스크립트로 우회하지 않습니다.
+   2026-11-29에는 활성화 목록 저장과 `ACTIVE` 상태를 확인했으며, 검증을 위해
+   사용 중인 PC를 재부팅하지는 않았습니다.
+
+[GNOME 공식 확장 개발 안내](https://gjs.guide/extensions/development/creating.html)는
+활성화 명령과 새 코드 로딩 시 Shell 세션 갱신 방법을 설명합니다.
 
 ## Build and test
 
@@ -106,8 +213,9 @@ The scripts never invoke sudo, reload rules, or trigger devices themselves.
 Check the actual node's VID/PID, `uaccess` tag and read/write ACL for your active
 login user. Reconnection may change bus/device numbers. After inspecting the
 node and a successful read, set a percentage you choose and confirm both physical
-brightness and readback. Matching, ACL assignment, driver reattachment, and real
-get/set remain hardware validation tasks. Do not run Shell or ufctl as root.
+brightness and readback. ACL access and real get/set passed on the tested setup; matching on other
+models, driver reattachment, reconnect and suspend recovery still require
+hardware validation. Do not run Shell or ufctl as root.
 
 The udev manifest/backups are separate, under `/var/lib/ubuntrafine/`.
 The udev scripts accept `--system-root /temporary/staging/root` to verify install,
