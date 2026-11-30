@@ -1,0 +1,2 @@
+# Apply uaccess before systemd's 73-seat-late.rules. Only supported LG USB devices.
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="043e", ATTR{idProduct}=="9a40|9a63|9a70", MODE="0600", TAG+="uaccess"
